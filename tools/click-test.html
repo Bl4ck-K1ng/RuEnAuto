@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>RU/EN Auto: проверка порядка нажатий мыши / mouse event order check</title>
+<style>
+  body { font: 15px -apple-system, sans-serif; margin: 24px; max-width: 900px; }
+  textarea { width: 100%; height: 260px; font-size: 16px; box-sizing: border-box; }
+  #summary { font-size: 20px; margin: 12px 0; line-height: 1.5; }
+  .bad { color: #c00; font-weight: 600; }
+  .ok { color: #070; font-weight: 600; }
+  .note { color: #777; }
+  #log { font: 13px ui-monospace, monospace; white-space: pre; max-height: 300px; overflow: auto;
+         border: 1px solid #ccc; padding: 8px; background: #fafafa; }
+  button { font-size: 15px; padding: 4px 12px; }
+</style>
+</head>
+<body>
+<!-- Checks the order of mouse events in Safari while a text field has focus (build 9 fix).
+     Safari passes mouse events through the input method only while an editable field has
+     focus, so all clicks should be made inside the field. Nothing is sent anywhere. -->
+<h2>Проверка порядка нажатий мыши · Mouse event order check</h2>
+<p>1. Щёлкните в поле ниже и напечатайте пару букв в <b>RU/EN Auto</b>.<br>
+2. Сделайте 40–60 нажатий <b>внутри поля</b>: примерно половину лёгким касанием трекпада,
+половину обычным нажатием.<br>
+3. Запишите числа ниже. Нажмите «Сброс», переключитесь на <b>ABC</b> и повторите.</p>
+<p class="note">1. Click in the field below and type a couple of letters with <b>RU/EN Auto</b>.<br>
+2. Click 40–60 times <b>inside the field</b>: about half with a light tap on the trackpad, half
+with a normal click.<br>
+3. Note the numbers below. Press "Сброс / Reset", switch to <b>ABC</b> and repeat.</p>
+<textarea id="area" placeholder="Щёлкните сюда и напечатайте пару букв · Click here and type a couple of letters"></textarea>
+<div id="summary"></div>
+<button id="reset">Сброс / Reset</button>
+<div id="log"></div>
+<script>
+(function () {
+  var area = document.getElementById('area');
+  var log = document.getElementById('log');
+  var summary = document.getElementById('summary');
+  // A late press must arrive soon after its own release to count as swapped.
+  var LATE_MS = 500;
+  var down, presses, swapped, other, orphanAt, t0;
+  function reset() {
+    down = false; presses = 0; swapped = 0; other = 0; orphanAt = -1; t0 = performance.now();
+    log.textContent = '';
+    show();
+  }
+  function line(text, cls) {
+    var t = ((performance.now() - t0) / 1000).toFixed(3);
+    var s = document.createElement('div');
+    s.textContent = t + ' s  ' + text;
+    if (cls) s.className = cls;
+    log.insertBefore(s, log.firstChild);
+  }
+  function show() {
+    summary.innerHTML = 'Нажатий / Clicks: ' + presses +
+      ' · <b>Перестановок / Swaps</b> (mouseup раньше mousedown / before mousedown): <span class="' +
+      (swapped ? 'bad' : 'ok') + '">' + swapped + '</span><br><span class="note">' +
+      'Прочие сбои (например, кнопку отпустили за окном) / Other glitches (e.g. released outside the window): ' +
+      other + '</span>';
+  }
+  function focused() { return document.activeElement === area; }
+  // Capture on the window: a release outside the field is still seen.
+  window.addEventListener('mousedown', function (e) {
+    if (e.button !== 0) return;
+    var now = performance.now();
+    presses++;
+    if (orphanAt >= 0 && now - orphanAt < LATE_MS) {
+      orphanAt = -1;
+      line('mousedown опоздал: его mouseup пришёл раньше / late mousedown: its mouseup came first', 'bad');
+      down = false;
+    } else {
+      orphanAt = -1;
+      if (down) { other++; line('mousedown, а mouseup предыдущего нажатия не пришёл / previous mouseup missing', 'note'); }
+      else line('mousedown' + (focused() ? '' : '  (поле не в фокусе / field not focused)'));
+      down = true;
+    }
+    show();
+  }, true);
+  window.addEventListener('mouseup', function (e) {
+    if (e.button !== 0) return;
+    if (!down) {
+      if (focused()) {
+        swapped++; orphanAt = performance.now();
+        line('mouseup раньше mousedown  ← ПЕРЕСТАНОВКА / SWAP', 'bad');
+      } else {
+        other++; line('mouseup без mousedown (поле не в фокусе / field not focused)', 'note');
+      }
+    } else {
+      line('mouseup');
+    }
+    down = false;
+    show();
+  }, true);
+  document.getElementById('reset').addEventListener('click', function () {
+    reset();
+    area.focus();
+  });
+  reset();
+})();
+</script>
+</body>
+</html>
