@@ -7,7 +7,7 @@ You type as usual, and it decides for each word whether you meant the Russian or
 reading of the keys you pressed: `ghbdtn` becomes «привет», `руддщ` becomes "hello".
 It runs fully offline and learns from your corrections.
 
-Status: early prototype (version 0.9). Tested on macOS 27 on Apple Silicon.
+Status: early prototype (version 0.10). Tested on macOS 27 on Apple Silicon.
 
 ## How it differs from Punto Switcher, RuSwitcher and similar tools
 
@@ -57,13 +57,15 @@ reaches the app:
   terminal mode apps, each with an auto-fix checkbox. Add apps with "+" or by dragging them
   from Finder, and remove them with "−".
 - A single capital Latin letter stays Latin (menu toggle).
-- **Clicks stay in order in Safari.** A click finishes the draft. The input method asks macOS
-  for the press, the release and the drag of the mouse, because Safari passes the events the
+- **Clicks are left alone.** The input method asks macOS for mouse clicks only while a word is
+  still a draft (a click must finish it first) or a terminal fix is waiting. The rest of the
+  time Safari and other apps get clicks at once, as with the ABC layout. While clicks are asked
+  for, the press, the release and the drag go together, because Safari passes the events the
   input method did not ask for at once, and a tap's release could overtake its press
   ([WebKit bug 219670](https://bugs.webkit.org/show_bug.cgi?id=219670)). To check the order,
   open `tools/click-test.html` in Safari. For checks only:
-  `defaults write dev.ruenauto.inputmethod.RuEnAuto mouseEvents down` (only the press, as
-  builds 2-8) or `off` (no clicks, as build 1); `defaults delete
+  `defaults write dev.ruenauto.inputmethod.RuEnAuto mouseEvents all` (always, as build 9),
+  `down` (only the press, as builds 2-8) or `off` (never, as build 1); `defaults delete
   dev.ruenauto.inputmethod.RuEnAuto mouseEvents` returns to the default.
 
 The menus are in Russian for now.
@@ -103,6 +105,9 @@ input sources, remove it in System Settings → Keyboard.
 - Everything runs on the Mac. The app has no network code and sends nothing anywhere.
 - The diagnostic log `~/Library/Logs/RuEnAuto.log` holds only app identifiers and technical
   results (for example `app=com.apple.Safari replace=done`). Typed text is never logged.
+- The event trace `~/Library/Logs/RuEnAuto-trace.log` holds the order of activations, drafts
+  and clicks, one short line each (for example `ctl=3 mouse=down word=none`), never text. It is
+  started over past 256 KB.
 - Lessons (only the words you corrected) are kept locally in
   `~/Library/Application Support/RuEnAuto/lessons.json`. The menu lists them and lets you
   delete one or all of them.

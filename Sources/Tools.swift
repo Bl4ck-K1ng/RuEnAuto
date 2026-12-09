@@ -100,7 +100,10 @@ enum SelfTest {
         // 9. Build 9: the mouse events asked for keep Safari's clicks in order.
         if !Build9Checks.run() { ok = false }
 
-        // 10. Keyboard layouts: the keys G H B D T N must give "привет" and "ghbdtn".
+        // 10. Build 10: clicks are asked for only while they matter.
+        if !Build10Checks.run() { ok = false }
+
+        // 11. Keyboard layouts: the keys G H B D T N must give "привет" and "ghbdtn".
         if let layouts = LayoutPair.detect() {
             print("Раскладки: RU = \(layouts.ru.name) [\(layouts.ru.id)], EN = \(layouts.en.name) [\(layouts.en.id)]")
             let keys: [UInt16] = [5, 4, 11, 2, 17, 45]
@@ -473,7 +476,7 @@ enum Build9Checks {
             if !condition { failures.append(what) }
         }
 
-        let all = MouseEvents.covers(nil)
+        let all = MouseEvents.covers("all")
         check(all.keys && all.press && all.release && all.drag,
               "щелчки: нажатие, отпускание и перетаскивание идут одной очередью")
 
@@ -485,10 +488,44 @@ enum Build9Checks {
         check(off.keys && !off.press && !off.release && !off.drag,
               "щелчки: настройка off работает как в сборке 1")
 
-        check(MouseEvents.name("что-то") == "all" && MouseEvents.name(nil) == "all",
+        check(MouseEvents.name("что-то") == "draft" && MouseEvents.name(nil) == "draft",
               "щелчки: неизвестная настройка считается обычной")
 
         print("Проверки сборки 9 (щелчки в Safari): \(total - failures.count) из \(total)")
+        for line in failures {
+            print("  ошибка: \(line)")
+        }
+        return failures.isEmpty
+    }
+}
+
+/// Checks for build 10: by default clicks are asked for only while they matter (a draft, a
+/// waiting terminal fix, a press before its release); otherwise Safari gets them at once.
+enum Build10Checks {
+    static func run() -> Bool {
+        var failures: [String] = []
+        var total = 0
+        func check(_ condition: Bool, _ what: String) {
+            total += 1
+            if !condition { failures.append(what) }
+        }
+
+        let idle = MouseEvents.covers(nil, wanted: false)
+        check(idle.keys && !idle.press && !idle.release && !idle.drag,
+              "щелчки: без черновика метод ввода их не просит, Safari получает их сразу")
+
+        let drafting = MouseEvents.covers(nil, wanted: true)
+        check(drafting.keys && drafting.press && drafting.release && drafting.drag,
+              "щелчки: пока слово в черновике, нажатие и отпускание идут одной очередью")
+
+        let all = MouseEvents.covers("all", wanted: false)
+        check(all.press && all.release, "щелчки: настройка all работает как в сборке 9")
+
+        check(Diagnostics.shared.traceURL.lastPathComponent == "RuEnAuto-trace.log"
+              && Diagnostics.traceLimit <= 1024 * 1024,
+              "журнал событий: отдельный файл, не больше 256 КБ")
+
+        print("Проверки сборки 10 (щелчки только при черновике): \(total - failures.count) из \(total)")
         for line in failures {
             print("  ошибка: \(line)")
         }

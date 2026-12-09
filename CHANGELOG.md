@@ -6,6 +6,18 @@ Versions follow the build number: build N is version 0.N. All changes are listed
 newest. Each build is checked by `build.sh`: the self-test compares the Swift engine with the
 Python reference vectors and runs the named checks of the build.
 
+## 0.10 (build 10)
+
+- Fix for Safari opening a page on a click after you type with another layout, open a new tab,
+  switch to RU/EN Auto, visit the new tab and come back. The input method now asks macOS for
+  clicks only while a word is still a draft, while a terminal fix is waiting, or between a
+  press and its release. The rest of the time it does not ask for clicks at all, so Safari
+  passes them to the page at once, as with the ABC layout.
+- `mouseEvents` setting (checks only): the default is now `draft`; `all` behaves as build 9.
+- New event trace `~/Library/Logs/RuEnAuto-trace.log`: activations, the end of drafts and
+  clicks, one short line each, never text; started over past 256 KB.
+- Self-test: 4 build checks.
+
 ## 0.9 (build 9)
 
 - Clicks in Safari keep their order. While a text field had focus, a light tap on the

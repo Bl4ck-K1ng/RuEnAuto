@@ -268,8 +268,13 @@ final class Diagnostics {
     static let shared = Diagnostics()
 
     let url: URL
+    /// Build 10: short event lines in RuEnAuto-trace.log (see trace).
+    let traceURL: URL
     private var once = Set<String>()
     private let formatter: DateFormatter
+    private let traceFormatter: DateFormatter
+    /// The trace file is started over when it grows past this many bytes.
+    static let traceLimit = 256 * 1024
 
     private init() {
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
@@ -277,8 +282,33 @@ final class Diagnostics {
         let logs = library.appendingPathComponent("Logs", isDirectory: true)
         try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         url = logs.appendingPathComponent("RuEnAuto.log")
+        traceURL = logs.appendingPathComponent("RuEnAuto-trace.log")
         formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        traceFormatter = DateFormatter()
+        traceFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+    }
+
+    /// Build 10: the order of activations, drafts and clicks, one short line each, in
+    /// ~/Library/Logs/RuEnAuto-trace.log. Never typed text. Past 256 KB the file is kept as
+    /// RuEnAuto-trace.old.log and a new one is started, so it never grows large.
+    func trace(_ line: @autoclosure () -> String) {
+        let text = "\(traceFormatter.string(from: Date())) \(line())\n"
+        guard let data = text.data(using: .utf8) else { return }
+        let files = FileManager.default
+        if let size = (try? files.attributesOfItem(atPath: traceURL.path))?[.size] as? NSNumber,
+           size.intValue > Diagnostics.traceLimit {
+            let old = traceURL.deletingLastPathComponent().appendingPathComponent("RuEnAuto-trace.old.log")
+            try? files.removeItem(at: old)
+            try? files.moveItem(at: traceURL, to: old)
+        }
+        if let handle = try? FileHandle(forWritingTo: traceURL) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            handle.closeFile()
+        } else {
+            try? data.write(to: traceURL)
+        }
     }
 
     func write(_ line: String) {

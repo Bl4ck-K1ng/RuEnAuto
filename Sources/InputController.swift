@@ -44,6 +44,14 @@
 // could reach the page before its press, and the page took a later click for a press at the
 // old place (WebKit bugs 219670 and 240562). Now the press, the release and the drag are all
 // asked for, so they pass the same queue and stay in order. MouseEvents below.
+//
+// Build 10: Safari still opened a page on a click after the user typed with another layout,
+// opened a new tab, switched to RU/EN Auto, visited the new tab and came back. Clicks are now
+// asked for only while they matter: while a word is still a draft, while a terminal fix is
+// waiting, or between a press we saw and its release. The rest of the time the input method
+// does not ask for clicks at all, so Safari passes them to the page at once, exactly as with
+// the ABC layout. Activation, the end of a draft and the clicks are written to the log as
+// short "trace" lines (never the text), so a repeat of the problem can be read from the log.
 
 import Cocoa
 import InputMethodKit
@@ -63,40 +71,49 @@ private enum VirtualKey {
 
 /// Build 9: the mouse events the input method asks macOS for. A click is used only to finish
 /// the draft (the press); the release and the drag are asked for so that Safari keeps the
-/// three in order (see the build 9 note above). The setting is for checking only:
-/// `defaults write dev.ruenauto.inputmethod.RuEnAuto mouseEvents down` behaves as builds 2-8,
-/// `... mouseEvents off` as build 1 (no clicks at all), `defaults delete ... mouseEvents` is
-/// the default ("all").
+/// three in order (see the build 9 note above). Build 10: by default ("draft") clicks are asked
+/// for only while the controller needs them (`wanted`): a draft, a waiting terminal fix, or a
+/// press whose release has not come yet. The other settings are for checking only:
+/// `defaults write dev.ruenauto.inputmethod.RuEnAuto mouseEvents all` behaves as build 9,
+/// `... down` as builds 2-8, `... off` as build 1 (no clicks at all); `defaults delete ...
+/// mouseEvents` returns to the default.
 enum MouseEvents {
     static let key = "mouseEvents"
 
-    /// "all", "down" or "off"; anything else counts as "all".
+    /// "draft", "all", "down" or "off"; anything else counts as "draft".
     static func name(_ setting: String?) -> String {
-        if let value = setting, value == "down" || value == "off" {
+        if let value = setting, value == "all" || value == "down" || value == "off" {
             return value
         }
-        return "all"
+        return "draft"
     }
 
-    static func mask(_ setting: String?) -> NSEvent.EventTypeMask {
+    static func mask(_ setting: String?, wanted: Bool = true) -> NSEvent.EventTypeMask {
         var mask: NSEvent.EventTypeMask = [.keyDown, .flagsChanged]
+        let press: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let rest: NSEvent.EventTypeMask = [.leftMouseUp, .rightMouseUp, .otherMouseUp,
+                                           .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         switch name(setting) {
         case "off":
             break
         case "down":
-            mask.formUnion([.leftMouseDown, .rightMouseDown, .otherMouseDown])
+            mask.formUnion(press)
+        case "all":
+            mask.formUnion(press)
+            mask.formUnion(rest)
         default:
-            mask.formUnion([.leftMouseDown, .rightMouseDown, .otherMouseDown,
-                            .leftMouseUp, .rightMouseUp, .otherMouseUp,
-                            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged])
+            if wanted {
+                mask.formUnion(press)
+                mask.formUnion(rest)
+            }
         }
         return mask
     }
 
     /// For the self-test, without AppKit types: does the mask ask for the keys, and for the
     /// press, the release and the drag of all three mouse buttons.
-    static func covers(_ setting: String?) -> (keys: Bool, press: Bool, release: Bool, drag: Bool) {
-        let m = mask(setting)
+    static func covers(_ setting: String?, wanted: Bool = true) -> (keys: Bool, press: Bool, release: Bool, drag: Bool) {
+        let m = mask(setting, wanted: wanted)
         return (keys: m.contains(.keyDown) && m.contains(.flagsChanged),
                 press: m.contains(.leftMouseDown) && m.contains(.rightMouseDown) && m.contains(.otherMouseDown),
                 release: m.contains(.leftMouseUp) && m.contains(.rightMouseUp) && m.contains(.otherMouseUp),
@@ -322,6 +339,16 @@ final class RuEnInputController: IMKInputController {
     private var autoFixWork: DispatchWorkItem?
     private var autoFixKept = false             // this key was typed into the waiting fix's tail
     private var shiftDown = false               // Shift is held (from modifier events)
+    private var mouseHeldSince: TimeInterval?   // build 10: a press we saw, its release not yet
+    private var maskQueries = 0                 // build 10: how often the client asked for the mask
+    private var lastMaskHadMouse: Bool?         // build 10: the last answer, for the trace
+    private lazy var traceID: Int = {           // build 10: a short number for this controller
+        RuEnInputController.traceCounter += 1
+        return RuEnInputController.traceCounter
+    }()
+    private static var traceCounter = 0
+    /// A press whose release never came stops counting after this many seconds.
+    private static let mouseHoldLimit: TimeInterval = 3
 
     // MARK: - IMKInputController overrides
 
@@ -329,10 +356,36 @@ final class RuEnInputController: IMKInputController {
         // InputMethodKit finishes the draft on a click by itself only for input methods
         // that handle key presses alone, so clicks are requested here as well. Build 9: the
         // release and the drag too, so that Safari keeps a tap's press before its release.
+        // Build 10: by default only while clicks matter (see needsClicks).
         let setting = UserDefaults.standard.string(forKey: MouseEvents.key)
         Diagnostics.shared.writeOnce("mouse-events|\(MouseEvents.name(setting))",
                                      "mouse-events=\(MouseEvents.name(setting))")
-        return Int(MouseEvents.mask(setting).rawValue)
+        let mask = MouseEvents.mask(setting, wanted: needsClicks)
+        let hasMouse = mask.contains(.leftMouseDown)
+        maskQueries += 1
+        if lastMaskHadMouse != hasMouse {
+            lastMaskHadMouse = hasMouse
+            Diagnostics.shared.trace("ctl=\(traceID) mask=\(hasMouse ? "mouse" : "keys") queries=\(maskQueries)")
+        }
+        return Int(mask.rawValue)
+    }
+
+    /// Build 10: clicks matter while the word is still a draft (a click must finish it before
+    /// the app moves the caret), while a terminal fix waits to be sent (a click cancels it),
+    /// and between a press we saw and its release (so the release keeps its place in line).
+    private var needsClicks: Bool {
+        if wordMode == .marked && !strokes.isEmpty { return true }
+        if autoFix != nil || pendingTerminalText != nil { return true }
+        if let since = mouseHeldSince,
+           ProcessInfo.processInfo.systemUptime - since < RuEnInputController.mouseHoldLimit {
+            return true
+        }
+        return false
+    }
+
+    /// Build 10: a line for the trace: does the current word wait as a draft.
+    private var draftState: String {
+        strokes.isEmpty ? "none" : (wordMode == .marked ? "draft" : (wordMode == .direct ? "direct" : "terminal"))
     }
 
     override func activateServer(_ sender: Any!) {
@@ -345,6 +398,7 @@ final class RuEnInputController: IMKInputController {
                 client.overrideKeyboard(withKeyboardNamed: english)
             }
             let id = app(client)
+            Diagnostics.shared.trace("ctl=\(traceID) activate app=\(id)")
             terminalApp = state.isTerminalMode(id)
             if terminalApp {
                 context = state.terminalLanguage
@@ -359,6 +413,8 @@ final class RuEnInputController: IMKInputController {
     }
 
     override func deactivateServer(_ sender: Any!) {
+        Diagnostics.shared.trace("ctl=\(traceID) deactivate word=\(draftState)")
+        mouseHeldSince = nil
         flushTerminalText()
         cancelAutoFix("deactivate")
         if let client = sender as? IMKTextInput {
@@ -371,6 +427,7 @@ final class RuEnInputController: IMKInputController {
     }
 
     override func commitComposition(_ sender: Any!) {
+        Diagnostics.shared.trace("ctl=\(traceID) commit-request word=\(draftState)")
         flushTerminalText()
         cancelAutoFix("commit")
         if let client = sender as? IMKTextInput {
@@ -423,6 +480,8 @@ final class RuEnInputController: IMKInputController {
             shiftArmed = false
             let id = app(client)
             Diagnostics.shared.writeOnce("mouse|\(id)", "app=\(id) mouse=delivered")
+            Diagnostics.shared.trace("ctl=\(traceID) mouse=down word=\(draftState)")
+            mouseHeldSince = ProcessInfo.processInfo.systemUptime
             flushTerminalText()
             cancelAutoFix("click")
             finishWord(client)
@@ -430,10 +489,15 @@ final class RuEnInputController: IMKInputController {
             clearSignals()
             controlPrefix.reset()
             return false
-        case .leftMouseUp, .rightMouseUp, .otherMouseUp,
-             .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
             // Build 9: asked for only to keep Safari's mouse events in order; the app gets
-            // them at once, untouched.
+            // them at once, untouched. Build 10: the press is over, clicks matter no more.
+            if mouseHeldSince != nil {
+                Diagnostics.shared.trace("ctl=\(traceID) mouse=up")
+            }
+            mouseHeldSince = nil
+            return false
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             return false
         default:
             return false
